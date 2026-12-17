@@ -98,8 +98,7 @@ final class DictationCoordinator {
         }
     }
 
-    /// AI整形が実際に利用可能か（設定オン かつ モデル利用可）。
-    var aiAvailable: Bool { ai.isAvailable }
+    /// AI整形が使えない理由（利用可能なら nil）。設定画面の表示用。
     var aiUnavailableReason: String? { ai.unavailableReason }
 
     /// ホットキー監視を開始する（アクセシビリティ権限が必要）。
@@ -162,17 +161,25 @@ final class DictationCoordinator {
         coordLog.debug("end -> stop")
         isActive = false
         isFinishing = true
+        let engine = transcription.recognitionEngine
         Task {
             // 開始処理の完了は待たない。stop が世代を進めて進行中の開始処理を無効化するため、
             // preparing 中に止めても .listening へ遷移して固着することはない。
+            let clock = ContinuousClock()
+            let started = clock.now
             let text = await transcription.stop()
+            let recognized = clock.now
             let processed = await process(text)
+            let formatted = clock.now
             hud.hide()
             if !processed.isEmpty {
                 insertion.insert(processed)
                 onTranscript?(processed, targetBundleID)
             }
             isFinishing = false
+            // キーを離してから入力までの内訳（どこで待っているかの切り分け用）。本文は記録しない。
+            func ms(_ d: Duration) -> Int { Int(d / .milliseconds(1)) }
+            coordLog.notice("timing: engine=\(engine.rawValue, privacy: .public) recognize=\(ms(recognized - started), privacy: .public)ms format=\(ms(formatted - recognized), privacy: .public)ms total=\(ms(clock.now - started), privacy: .public)ms chars=\(processed.count, privacy: .public)")
         }
     }
 
@@ -186,8 +193,8 @@ final class DictationCoordinator {
     private func process(_ text: String) async -> String {
         guard var result = TranscriptPostProcessor.prepare(text, rules: dictionaryRules) else { return "" }
 
-        // AI整形（既定の軽整形）。整形中は HUD にスピナーを表示。
-        if aiFormattingEnabled {
+        // AI整形（既定の軽整形）。整形中は HUD にスピナーを表示。利用不可なら整形せずそのまま入力する。
+        if aiFormattingEnabled, ai.isAvailable {
             hud.state.isFormatting = true
             // ai は @MainActor（暗黙 Sendable）なので @Sendable クロージャから呼べる。
             let ai = self.ai
