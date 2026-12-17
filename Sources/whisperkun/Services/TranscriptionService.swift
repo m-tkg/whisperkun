@@ -49,8 +49,9 @@ final class TranscriptionService {
     var haasModelURL: URL?
     /// Haas の推論 actor（モデルを保持し続け、セッションをまたいで再利用する）。
     let haas = HaasEngine()
-    /// 録音中のライブ表示で Haas に認識させる間隔。
-    private static let haasPreviewInterval: Duration = .milliseconds(500)
+    /// 録音中のライブ表示で Haas に認識させる間隔（前回の認識が終わってから次までの待ち）。
+    /// 認識は 30 秒区間でも数十 ms で終わるため、短くして表示の遅れを抑える。
+    private static let haasPreviewInterval: Duration = .milliseconds(200)
     /// 停止時の最終認識の上限（モデル未読み込みからの読み込みも含む）。
     private static let haasFinalTimeout: Double = 20
 
@@ -268,6 +269,11 @@ final class TranscriptionService {
         let snapshot = samples.snapshot()
         guard snapshot.count >= HaasModel.sampleRate / 10 else { return "" }
         let haas = self.haas
+        let started = ContinuousClock.now
+        defer {
+            let ms = (ContinuousClock.now - started) / .milliseconds(1)
+            txLog.notice("timing: haas final \(Int(ms), privacy: .public)ms for \(Double(snapshot.count) / Double(HaasModel.sampleRate), format: .fixed(precision: 1), privacy: .public)s audio")
+        }
         let result = await withTimeout(seconds: Self.haasFinalTimeout) {
             do {
                 return Result<String, Error>.success(try await haas.transcribe(snapshot, url: url, session: gen))

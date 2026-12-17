@@ -29,7 +29,7 @@ actor HaasEngine {
         model.warmUp()
         self.model = model
         loadedURL = url
-        haasLog.info("model loaded in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public)s")
+        haasLog.notice("model loaded in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public)s")
     }
 
     /// モデルを解放する（エンジン切り替え・モデル削除時）。

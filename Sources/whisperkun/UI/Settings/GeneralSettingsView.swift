@@ -10,6 +10,10 @@ struct GeneralSettingsView: View {
     /// 登録/解除に失敗したときのメッセージ。
     @State private var launchAtLoginError: String?
 
+    /// AI整形が使えない理由（nil は利用可）。Apple Intelligence のモデル準備は表示中に終わることが
+    /// あるため、表示中は定期的に読み直す（`SystemLanguageModel.availability` は変化を通知しない）。
+    @State private var aiUnavailableReason: String?
+
     /// 接続中の入力デバイス一覧。表示中は抜き差しに追従する。
     @State private var inputDevices: [AudioInputDevice] = []
     /// デバイス構成の変化監視（表示中だけ購読する）。
@@ -43,9 +47,10 @@ struct GeneralSettingsView: View {
                     get: { appState.settings.aiFormattingEnabled },
                     set: { appState.settings.aiFormattingEnabled = $0; appState.applySettings() }
                 ))
-                .disabled(!appState.dictation.aiAvailable)
+                // 利用不可でもオン/オフは切り替えられるようにする（オフにできず固まるのを防ぐ）。
+                // オンのまま利用不可なら、整形は行わず認識結果をそのまま入力する。
 
-                if let reason = appState.dictation.aiUnavailableReason {
+                if let reason = aiUnavailableReason {
                     Text("利用不可: \(reason)")
                         .font(.caption)
                         .foregroundStyle(.orange)
@@ -87,6 +92,12 @@ struct GeneralSettingsView: View {
             deviceMonitor.start { refreshInputDevices() }
         }
         .onDisappear { deviceMonitor.stop() }
+        .task {
+            while !Task.isCancelled {
+                aiUnavailableReason = appState.dictation.aiUnavailableReason
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
     }
 
     /// 保存済みだが現在は未接続のデバイス（選択肢に残して再接続時に選択を戻す）。
