@@ -13,7 +13,7 @@ final class SettingsWindowController: HostedWindowController {
             title: String(localized: "設定"),
             identifier: "settings",
             styleMask: [.titled, .closable, .miniaturizable],
-            contentSize: NSSize(width: 560, height: 420),
+            contentSize: NSSize(width: 560, height: 520),
             ordersFrontRegardless: true
         ))
     }

@@ -1,15 +1,17 @@
 import SwiftUI
 import whisperkunCore
 
-/// 「一般」タブの音声認識エンジン選択と、Haas-ja モデルの取得・削除。
-struct TranscriptionEngineSection: View {
+/// 「一般」タブ「文字起こし」セクション内の、音声認識エンジン選択と Haas-ja モデルの取得・削除。
+/// 設定ウィンドウは高さ固定のため、独立セクションにして下に置くとスクロールしないと見えない。
+/// 文字起こしセクションの先頭に行として埋め込む。
+struct TranscriptionEngineRows: View {
     @Bindable var appState: AppState
 
     private var store: HaasModelStore { appState.haasModels }
 
     var body: some View {
-        Section("音声認識エンジン") {
-            Picker("エンジン", selection: Binding(
+        Group {
+            Picker("音声認識エンジン", selection: Binding(
                 get: { appState.settings.transcriptionEngine },
                 set: { appState.settings.transcriptionEngine = $0; appState.applySettings() }
             )) {

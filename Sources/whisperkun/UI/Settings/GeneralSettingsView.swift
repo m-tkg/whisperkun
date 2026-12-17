@@ -53,6 +53,8 @@ struct GeneralSettingsView: View {
             }
 
             Section("文字起こし") {
+                TranscriptionEngineRows(appState: appState)
+
                 Picker("マイク", selection: Binding(
                     get: { appState.settings.inputDeviceUID },
                     set: { selectInputDevice(uid: $0) }
@@ -76,8 +78,6 @@ struct GeneralSettingsView: View {
                     }
                 }
             }
-
-            TranscriptionEngineSection(appState: appState)
         }
         .formStyle(.grouped)
         .padding()
