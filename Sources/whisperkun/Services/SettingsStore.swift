@@ -36,6 +36,11 @@ final class SettingsStore {
         didSet { Self.store(inputDeviceName, forKey: Keys.inputDeviceName, in: defaults) }
     }
 
+    /// 音声認識エンジン。既定は Apple（Haas はモデル取得後に選ぶ）。
+    var transcriptionEngine: TranscriptionEngine {
+        didSet { defaults.set(transcriptionEngine.rawValue, forKey: Keys.transcriptionEngine) }
+    }
+
     private let defaults: UserDefaults
 
     private enum Keys {
@@ -46,6 +51,7 @@ final class SettingsStore {
         static let aiFormattingEnabled = "aiFormattingEnabled"
         static let inputDeviceUID = "inputDeviceUID"
         static let inputDeviceName = "inputDeviceName"
+        static let transcriptionEngine = "transcriptionEngine"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -56,6 +62,8 @@ final class SettingsStore {
         self.aiFormattingEnabled = defaults.object(forKey: Keys.aiFormattingEnabled) as? Bool ?? true
         self.inputDeviceUID = defaults.string(forKey: Keys.inputDeviceUID)
         self.inputDeviceName = defaults.string(forKey: Keys.inputDeviceName)
+        self.transcriptionEngine = defaults.string(forKey: Keys.transcriptionEngine)
+            .flatMap(TranscriptionEngine.init(rawValue:)) ?? .apple
     }
 
     /// nil は「未設定」としてキーごと削除する（空文字を残さない）。

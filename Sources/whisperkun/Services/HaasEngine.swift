@@ -1,0 +1,97 @@
+import Foundation
+import HaasKit
+import OSLog
+import whisperkunCore
+
+private let haasLog = Log.logger(category: "haas")
+
+/// Haas-ja モデルの読み込みと推論を、専用の直列キュー上で行う actor。
+///
+/// MLX はスレッド安全ではないため、モデルへのアクセスはすべてこの actor（＝1 本の直列キュー）に閉じる。
+/// 録音中のライブ表示では同じ音声の先頭部分を何度も認識し直すため、30 秒区間ごとの結果を
+/// セッション単位でキャッシュして、確定済みの区間は再計算しない。
+actor HaasEngine {
+    private let queue = DispatchSerialQueue(label: "com.mtkg.whisperkun.haas", qos: .userInitiated)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
+    private var model: HaasModel?
+    private var loadedURL: URL?
+    private var cacheSession = -1
+    private var cache: [Range<Int>: String] = [:]
+
+    var isLoaded: Bool { model != nil }
+
+    /// モデルを読み込み、ウォームアップまで済ませる。同じファイルが読み込み済みなら何もしない。
+    func load(url: URL) throws {
+        if loadedURL == url, model != nil { return }
+        let start = Date()
+        let model = try HaasModel(url: url)
+        model.warmUp()
+        self.model = model
+        loadedURL = url
+        haasLog.info("model loaded in \(Date().timeIntervalSince(start), format: .fixed(precision: 2), privacy: .public)s")
+    }
+
+    /// モデルを解放する（エンジン切り替え・モデル削除時）。
+    func unload() {
+        guard model != nil else { return }
+        model = nil
+        loadedURL = nil
+        cache = [:]
+        HaasModel.releaseCachedMemory()
+        haasLog.info("model unloaded")
+    }
+
+    /// 16kHz モノラル波形を文字起こしする。必要ならその場でモデルを読み込む。
+    /// - Parameter session: 録音セッションの世代。同じ世代の間は波形の先頭が変わらない前提で区間結果を再利用する。
+    func transcribe(_ samples: [Float], url: URL, session: Int) throws -> String {
+        try load(url: url)
+        guard let model else { return "" }
+        if session != cacheSession {
+            cacheSession = session
+            cache = [:]
+        }
+        let ranges = HaasAudioSegmenter.ranges(samples)
+        var parts: [String] = []
+        for (index, range) in ranges.enumerated() {
+            // 最後の区間は録音が続くと伸びるのでキャッシュしない。
+            let isLast = index == ranges.count - 1
+            if !isLast, let cached = cache[range] {
+                parts.append(cached)
+                continue
+            }
+            let text = model.transcribeSegment(Array(samples[range]))
+            if !isLast { cache[range] = text }
+            parts.append(text)
+        }
+        return parts.joined()
+    }
+}
+
+/// オーディオタップ（リアルタイムスレッド）から書き込み、メインから読み出す 16kHz 波形の蓄積。
+final class HaasSampleBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var samples: [Float] = []
+
+    init() {
+        samples.reserveCapacity(HaasModel.sampleRate * 60)
+    }
+
+    func append(_ chunk: UnsafeBufferPointer<Float>) {
+        lock.lock()
+        samples.append(contentsOf: chunk)
+        lock.unlock()
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return samples.count
+    }
+
+    func snapshot() -> [Float] {
+        lock.lock()
+        defer { lock.unlock() }
+        return samples
+    }
+}

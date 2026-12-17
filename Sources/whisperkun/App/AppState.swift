@@ -13,6 +13,8 @@ final class AppState {
     let settings = SettingsStore()
     /// アップデート統括（起動時/定期/復帰チェック・インストール）。
     let updates = UpdateCoordinator()
+    /// Haas-ja モデルファイルの取得・削除。
+    let haasModels = HaasModelStore()
     let modelContainer: ModelContainer
     private let onboarding = OnboardingController()
 
@@ -32,6 +34,8 @@ final class AppState {
         }
 
         applySettings()
+        // モデルの取得・削除で使えるエンジンが変わるので設定を再適用する（先読み/解放も含む）。
+        haasModels.onAvailabilityChanged = { [weak self] in self?.applySettings() }
 
         dictation.loadPipelineData = { [weak self] in
             self?.fetchPipelineData() ?? PipelineData()
@@ -63,6 +67,14 @@ final class AppState {
         dictation.aiFormattingEnabled = settings.aiFormattingEnabled
         dictation.defaultLocaleID = settings.defaultLocaleID
         dictation.inputDeviceUID = settings.inputDeviceUID
+        dictation.preferredEngine = settings.transcriptionEngine
+        dictation.haasModelURL = haasModels.readyURL
+        // Haas を使うなら先に読み込んでおき（初回のみ数秒）、使わないならメモリを返す。
+        if dictation.resolvedEngine == .haas, let url = haasModels.readyURL {
+            transcription.prewarmHaas(url: url)
+        } else {
+            transcription.unloadHaas()
+        }
         dictation.applyHotkeySettings(mode: settings.hotkeyMode, modifiers: settings.hotkeyModifiers)
         // 修飾キーが設定済みで権限があれば監視を開始する（未設定なら applyHotkeySettings 側で停止済み）。
         if !settings.hotkeyModifiers.isEmpty, permissions.accessibilityGranted {

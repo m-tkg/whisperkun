@@ -97,6 +97,12 @@ jobs:
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
           echo "SIGN_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
 
+      # mlx-swift（Haas-ja 音声認識）の Metal シェーダを SwiftPM がコンパイルするのに Metal Toolchain が要る。
+      # Xcode 26 以降は別ダウンロードのため、未導入なら取得する。
+      - name: Ensure Metal Toolchain
+        if: steps.check.outputs.exists == 'false'
+        run: xcrun metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+
       - name: Build Release
         if: steps.check.outputs.exists == 'false'
         env:

@@ -76,6 +76,8 @@ struct GeneralSettingsView: View {
                     }
                 }
             }
+
+            TranscriptionEngineSection(appState: appState)
         }
         .formStyle(.grouped)
         .padding()

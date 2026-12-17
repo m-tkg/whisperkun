@@ -33,6 +33,16 @@ final class DictationCoordinator {
     /// 録音に使う入力デバイスの UID（nil はシステム既定のマイク）。
     var inputDeviceUID: String?
 
+    /// ユーザーが選んだ認識エンジン（実際に使うものは言語・モデル有無で録音開始時に決める）。
+    var preferredEngine: TranscriptionEngine = .apple
+    /// 取得済みの Haas モデル（未取得なら nil）。
+    var haasModelURL: URL?
+
+    /// 今の設定で実際に使う認識エンジン。
+    var resolvedEngine: TranscriptionEngine {
+        TranscriptionEngine.resolve(preferred: preferredEngine, localeID: defaultLocaleID, haasModelReady: haasModelURL != nil)
+    }
+
     /// 録音開始時に SwiftData から最新データを取得するためのプロバイダ。
     var loadPipelineData: (() -> PipelineData)?
 
@@ -130,6 +140,8 @@ final class DictationCoordinator {
 
         transcription.locale = Locale(identifier: defaultLocaleID)
         transcription.inputDeviceUID = inputDeviceUID
+        transcription.recognitionEngine = resolvedEngine
+        transcription.haasModelURL = haasModelURL
 
         // AI整形を使うなら、発話中にモデルを読み込んでおき確定後のレイテンシを下げる。
         if aiFormattingEnabled {
