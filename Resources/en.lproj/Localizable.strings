@@ -138,7 +138,6 @@
 
 /* Speech recognition engine (Haas-ja) */
 "音声認識エンジン" = "Speech Recognition Engine";
-"エンジン" = "Engine";
 "Apple（標準）" = "Apple (default)";
 "Haas-ja（日本語・高精度）" = "Haas-ja (Japanese, high accuracy)";
 "モデル" = "Model";

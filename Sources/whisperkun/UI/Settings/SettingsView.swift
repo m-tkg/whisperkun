@@ -22,7 +22,7 @@ struct SettingsView: View {
             PermissionsSettingsView(appState: appState)
                 .tabItem { Label("権限", systemImage: "lock.shield") }
         }
-        .frame(width: 560, height: 420)
+        .frame(width: 560, height: 520)
         // 設定ウィンドウ表示中だけ前面化＋Dock表示する。
         .background(ForegroundActivation())
     }
