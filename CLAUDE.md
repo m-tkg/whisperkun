@@ -112,6 +112,9 @@ base 必須チェックリストの実装対応（実装済み）:
 - **ビルド**: mlx-swift の Metal シェーダは SwiftPM が `mlx-swift_Cmlx.bundle/default.metallib` に生成する。
   **Metal Toolchain が必要**（`xcodebuild -downloadComponent MetalToolchain`、CI でも導入する）。`Scripts/bundle.sh` が
   このバンドルを `Contents/Resources/` に同梱し、MLX は実行時に main bundle の Resources から見つける。
+  **Xcode 26 系（CI の macos-26 ランナー）の従来ビルドシステムは .metal をコンパイルせず default.metallib が作られない**
+  ため、その場合 `bundle.sh` が `Scripts/build-mlx-metallib.sh`（`mlx-generated/metal` を MLX の CMake と同じフラグで
+  `xcrun metal` → `metallib`）で生成してバンドルを組み立てる。
 
 ## ローカライズ（固有方式）
 

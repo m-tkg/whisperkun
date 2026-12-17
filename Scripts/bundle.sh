@@ -39,14 +39,38 @@ mkdir -p "$APP/Contents/Resources"
 cp "$BIN_DIR/whisperkun" "$APP/Contents/MacOS/Whisperkun"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 
-# MLX（Haas-ja 音声認識）の Metal シェーダ。SwiftPM が生成するリソースバンドルを Resources に置くと、
-# MLX が実行時に Bundle.main の Resources から default.metallib を見つける。無いと GPU 推論が起動しない。
-MLX_BUNDLE="$BIN_DIR/mlx-swift_Cmlx.bundle"
-if [[ ! -f "$MLX_BUNDLE/Contents/Resources/default.metallib" ]]; then
-  echo "error: $MLX_BUNDLE に default.metallib がありません（Metal Toolchain: xcodebuild -downloadComponent MetalToolchain）" >&2
-  exit 1
+# MLX（Haas-ja 音声認識）の Metal シェーダ。mlx-swift_Cmlx.bundle（Contents/Resources/default.metallib）を
+# Resources に置くと、MLX が実行時に Bundle.main の Resources から見つける。無いと GPU 推論が起動しない。
+# Xcode 27 以降の SwiftPM はこのバンドルを生成するが、Xcode 26 系（CI）の従来ビルドシステムは .metal を
+# コンパイルしないため、その場合は同じソースから自前でビルドしてバンドルを組み立てる。
+MLX_BUNDLE_NAME="mlx-swift_Cmlx.bundle"
+MLX_BUNDLE="$BIN_DIR/$MLX_BUNDLE_NAME"
+MLX_DEST="$APP/Contents/Resources/$MLX_BUNDLE_NAME"
+if [[ -f "$MLX_BUNDLE/Contents/Resources/default.metallib" ]]; then
+  cp -R "$MLX_BUNDLE" "$APP/Contents/Resources/"
+else
+  echo "==> Building MLX Metal shaders (SwiftPM did not generate $MLX_BUNDLE_NAME)"
+  mkdir -p "$MLX_DEST/Contents/Resources"
+  bash "$ROOT/Scripts/build-mlx-metallib.sh" "$MLX_DEST/Contents/Resources/default.metallib"
+  cat > "$MLX_DEST/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleIdentifier</key>
+	<string>mlx-swift.Cmlx.resources</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>mlx-swift_Cmlx</string>
+	<key>CFBundlePackageType</key>
+	<string>BNDL</string>
+</dict>
+</plist>
+PLIST
 fi
-cp -R "$MLX_BUNDLE" "$APP/Contents/Resources/"
 
 # ローカライズ（OS の言語に追従）。各 *.lproj を Resources へコピーする。
 for lproj in "$ROOT"/Resources/*.lproj; do
