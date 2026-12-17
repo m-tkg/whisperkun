@@ -1,0 +1,61 @@
+import Foundation
+import MLX
+import whisperkunCore
+
+/// Haas-ja-v1.0-Ternary による日本語音声認識（オンデバイス・MLX）。
+///
+/// 16kHz モノラルの Float 波形を受け取り、30 秒以下の区間に分けて文字起こしする。
+/// MLX はスレッド安全ではないため、1 インスタンスは常に同じ直列実行文脈から使うこと
+/// （アプリ側では専用キューを持つ actor から呼ぶ）。
+public final class HaasModel {
+    public static let sampleRate = HaasEncoder.sampleRate
+
+    private let encoder: HaasEncoder
+    private let decoder: HaasDecoder
+    private let vocabulary: SentencePieceDecoder
+
+    /// - Parameters:
+    ///   - url: `haas-ja-ternary.safetensors` の場所。
+    ///   - precision: エンコーダの計算精度。既定は float16。
+    public init(url: URL, precision: DType = .float16) throws {
+        let weights = try HaasWeights(url: url)
+        vocabulary = try SentencePieceDecoder(modelProto: try weights.vocabulary())
+        decoder = try HaasDecoder(weights: weights)
+        encoder = try HaasEncoder(weights: weights, dtype: precision)
+        encoder.materialize()
+    }
+
+    /// GPU カーネルの準備を済ませるため、短い無音で 1 回推論しておく（初回だけ数秒かかるため）。
+    public func warmUp() {
+        _ = transcribeSegment([Float](repeating: 0, count: Self.sampleRate))
+    }
+
+    /// MLX が保持している再利用用の GPU バッファを解放する。
+    public static func releaseCachedMemory() {
+        MLX.Memory.clearCache()
+    }
+
+    /// 波形全体を文字起こしする（長い入力は区間ごとに処理して連結）。
+    public func transcribe(_ samples: [Float]) -> String {
+        HaasAudioSegmenter.ranges(samples)
+            .map { transcribeSegment(Array(samples[$0])) }
+            .joined()
+    }
+
+    /// 30 秒以下の 1 区間を文字起こしする（区間分けは `HaasAudioSegmenter`）。
+    public func transcribeSegment(_ samples: [Float]) -> String {
+        let (encoded, length) = encoder.encode(samples)
+        let frames = encoded.asArray(Float.self)  // [n, 640]
+        let width = HaasDecoder.hidden
+        let tokens = frames.withUnsafeBufferPointer { audio in
+            TDTGreedyDecoder.decode(
+                frames: length,
+                blank: HaasDecoder.blank,
+                initial: decoder.initialState(),
+                joint: { t, state in decoder.choose(audio: audio.baseAddress! + t * width, state: state) },
+                advance: { state, token in decoder.step(state, token: token) })
+        }
+        MLX.Memory.clearCache()
+        return vocabulary.decode(tokens)
+    }
+}

@@ -4,6 +4,8 @@ macOS のメニューバー常駐型の音声入力（ディクテーション�
 **オンデバイス**で文字起こし → 後処理（用語辞書の置換・AI整形）→ 前面アプリへ自動入力する。
 
 - オンデバイス文字起こし（Speech framework / `SpeechAnalyzer`）
+- 日本語向けの高精度エンジン **Haas-ja**（[Haas-ja-v1.0-Ternary](https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary)、Apache-2.0）を選択可能。
+  MLX で Mac の GPU 上に移植・実行する（設定 > 一般 > 音声認識エンジン でモデル（175MB）を取得して切り替え）
 - オンデバイス AI 整形（Foundation Models / Apple Intelligence。フィラー除去・句読点補完など、意味は変えない軽整形）
 - 単語単位のユーザー辞書（例: 「カルテ」→「KARTE」。ただし「カルティエ」内では置換しない）
 - グローバル修飾キーのホットキー（push-to-talk / トグル、左右の修飾キー・複数同時押し対応）
@@ -27,6 +29,9 @@ macOS のメニューバー常駐型の音声入力（ディクテーション�
 Swift Package Manager 製。XcodeGen は使わない。
 
 ```sh
+# 初回のみ: mlx-swift の Metal シェーダのコンパイルに必要（Xcode 26 以降は別ダウンロード）
+xcodebuild -downloadComponent MetalToolchain
+
 swift build                 # ビルド
 swift test                  # テスト（whisperkunCore の純ロジック）
 swift run                   # 開発中の直接実行
@@ -47,14 +52,24 @@ LOCAL=1 bash Scripts/bundle.sh debug
 open "Whisperkun (Local).app"
 ```
 
+### Haas-ja モデル単体の確認
+
+`haas-cli` で音声ファイルを文字起こしし、結果と処理時間を確認できる（開発用）。
+
+```sh
+swift run -c release haas-cli <haas-ja-ternary.safetensors> audio.wav [--precision float16|bfloat16|float32]
+```
+
 ## アーキテクチャ
 
-2ターゲット構成。純粋ロジックを `whisperkunCore` に分離し、テスト対象にする。
+純粋ロジックを `whisperkunCore` に分離し、テスト対象にする。Haas-ja の推論は `HaasKit` に置く。
 
 - **whisperkunCore**（ライブラリ / テスト対象）
   - `DictionaryService` … 単語単位の用語置換（`NLTokenizer` の境界に一致する箇所のみ置換）
   - `DictionaryRule` … 置換ルール
   - `Release` … GitHub リリース情報モデル ＋ バージョン比較（`VersionComparator`）
+- **HaasKit**（ライブラリ / MLX）… Haas-ja-v1.0-Ternary の推論。log-mel 前処理と FastConformer エンコーダは
+  MLX（GPU）、KDA 予測網と TDT joint は Accelerate（CPU）。三値重みは MLX の 2bit 量子化へ誤差なく詰め直す
 - **whisperkun**（実行ファイル / AppKit + SwiftUI）
   - `App/` … `WhisperkunApp`（MenuBarExtra ＋ Settings）、`AppState`（ルート状態・SwiftData ブリッジ）
   - `Pipeline/DictationCoordinator` … 録音→文字起こし→後処理→挿入の統括
@@ -67,7 +82,7 @@ open "Whisperkun (Local).app"
 
 ```
 ホットキー / 手動トグル
-  → 録音（AVAudioEngine）＋オンデバイス文字起こし（SpeechAnalyzer）
+  → 録音（AVAudioEngine）＋オンデバイス文字起こし（SpeechAnalyzer または Haas-ja）
   → 後処理（DictationCoordinator）: 辞書置換 → AI整形
   → 前面アプリへ挿入（Cmd+V 合成）
   → 履歴を保存（SwiftData）

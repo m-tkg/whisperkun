@@ -135,3 +135,21 @@
 "録音を中止" = "Cancel recording";
 "診断ログを書き出す…" = "Export Diagnostic Log…";
 "診断ログを書き出せませんでした。" = "Could not export the diagnostic log.";
+
+/* Speech recognition engine (Haas-ja) */
+"音声認識エンジン" = "Speech Recognition Engine";
+"エンジン" = "Engine";
+"Apple（標準）" = "Apple (default)";
+"Haas-ja（日本語・高精度）" = "Haas-ja (Japanese, high accuracy)";
+"モデル" = "Model";
+"ダウンロード（175MB）" = "Download (175 MB)";
+"検証中…" = "Verifying…";
+"取得済み" = "Downloaded";
+"再試行" = "Retry";
+"ダウンロードに失敗しました: %@" = "Download failed: %@";
+"Haas-ja は日本語専用です。日本語以外の言語では Apple のエンジンを使います。" = "Haas-ja supports Japanese only. The Apple engine is used for other languages.";
+"モデルを取得するまでは Apple のエンジンを使います。" = "The Apple engine is used until the model is downloaded.";
+"Haas-ja-v1.0-Ternary（Apache-2.0）を Mac 上の GPU で動かします。音声は外部に送信されません。" = "Runs Haas-ja-v1.0-Ternary (Apache-2.0) on your Mac's GPU. Audio never leaves your Mac.";
+"モデルの配布ページ" = "Model page";
+"ダウンロードに失敗しました（HTTP %lld）" = "Download failed (HTTP %lld)";
+"ダウンロードしたファイルが壊れています（ハッシュ不一致）" = "The downloaded file is corrupted (checksum mismatch)";

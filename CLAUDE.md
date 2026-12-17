@@ -39,7 +39,8 @@ LOCAL=1 bash Scripts/bundle.sh debug # ローカル検証用（本番と別バ�
 
 ## アーキテクチャ
 
-2ターゲット。純粋ロジック（プラットフォーム非依存・テスト可能）を `whisperkunCore` に分離する。
+純粋ロジック（プラットフォーム非依存・テスト可能）を `whisperkunCore` に分離する。
+Haas-ja の推論は `HaasKit`（mlx-swift 依存）、開発用の単体確認ツールは `haas-cli`。
 
 - **whisperkunCore**: `DictionaryService`（単語単位置換）、`DictionaryRule` など純ロジック。
 - **whisperkun**（実行ファイル）: `App/`（`WhisperkunApp` / `AppState`）、`Pipeline/DictationCoordinator`、
@@ -90,6 +91,27 @@ base 必須チェックリストの実装対応（実装済み）:
   `bottom = button.bottom`）。「ローカル」併記時（`imagePosition = .imageLeading`）でもアイコングリフ右下に乗る。
   ベース画像は **template のまま維持**（焼き込まない）、`hitTest` を `nil` 返しにしてクリックをボタンへ透過させる。
   kuntraykun に集約されアイコンを隠している間（`statusItem.isVisible = false`）はバッジも非表示（集約先への伝搬は対象外）。
+
+## 音声認識エンジン（Apple / Haas-ja）
+
+設定「一般 > 音声認識エンジン」で Apple（`SpeechAnalyzer`）と Haas-ja を切り替える。実際に使うエンジンは
+`TranscriptionEngine.resolve`（Core）で決め、**日本語ロケールかつモデル取得済みのときだけ Haas**、それ以外は Apple に
+フォールバックする（録音は必ず行う）。
+
+- **モデル**: [Haas-ja-v1.0-Ternary](https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary)（Apache-2.0、
+  FastConformer 24 層＋TDT、予測網は Kimi Delta Attention）。Python/PyTorch 版しか無いため `HaasKit` に移植した
+  （参照: 配布元の `haas.py` / `packing.py`）。取得は `HaasModelStore` が**コミット固定 URL＋SHA-256 照合**
+  （`HaasModelInfo`）で行い、`~/Library/Application Support/<bundle id>/Models/` に置く。版を上げるときは
+  revision / sha256 / byteCount を一緒に更新し、`haas-cli` で参照実装と出力が一致するか確かめる。
+- **推論**: 前処理とエンコーダは MLX（GPU, float16）、予測網と joint は Accelerate（CPU）。三値重み（5 trit/byte、
+  32 要素ごとの fp16 スケール）は `TernaryPacking` で MLX の 2bit affine 量子化（scale=s, bias=-s）へ誤差なく詰め直す。
+  常駐メモリは約 300MB。初回推論は GPU カーネル準備で数秒かかるため、読み込み時に `warmUp()` する。
+- **スレッド**: MLX はスレッド安全でないため、モデルは `HaasEngine`（専用の直列キューを executor にした actor）に閉じる。
+- **録音中の表示**: 16kHz 波形を蓄積し、0.5 秒ごとに全体を認識し直して `liveText` を更新、停止時に全体を認識して確定。
+  30 秒を超える音声は `HaasAudioSegmenter`（参照実装と同じ規則）で区切り、確定済み区間の結果はセッション内でキャッシュする。
+- **ビルド**: mlx-swift の Metal シェーダは SwiftPM が `mlx-swift_Cmlx.bundle/default.metallib` に生成する。
+  **Metal Toolchain が必要**（`xcodebuild -downloadComponent MetalToolchain`、CI でも導入する）。`Scripts/bundle.sh` が
+  このバンドルを `Contents/Resources/` に同梱し、MLX は実行時に main bundle の Resources から見つける。
 
 ## ローカライズ（固有方式）
 

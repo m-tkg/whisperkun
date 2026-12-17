@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import HaasKit
 import Observation
 import OSLog
 import Speech
@@ -13,6 +14,10 @@ enum TranscriptionError: Error {
 
 /// マイク入力を取り込み、Speech framework の `SpeechAnalyzer` + `SpeechTranscriber`
 /// でリアルタイム文字起こしする中核サービス。
+///
+/// `recognitionEngine` が `.haas` のときは Haas-ja（MLX によるオンデバイス推論）で認識する。
+/// こちらは 16kHz に変換した波形を蓄積し、録音中は一定間隔で全体を認識し直してライブ表示、
+/// 停止時に全体を認識して確定する（モデルが十分速いため逐次デコードは行わない）。
 ///
 /// 取り込み(AVAudioEngine)→`AnalyzerInputConverter`で要求フォーマットへ変換→
 /// `SpeechAnalyzer`へ投入、という流れを一手に担う。変換器が両者の間に必要なため、
@@ -37,6 +42,22 @@ final class TranscriptionService {
     /// 録音に使う入力デバイスの UID。nil ならシステム既定のマイクを使う。
     /// 指定デバイスが見つからない場合も既定へフォールバックする（録音は必ず行う）。
     var inputDeviceUID: String?
+
+    /// 使う認識エンジン（呼び出し側で言語・モデル有無から解決済みの値を入れる）。
+    var recognitionEngine: TranscriptionEngine = .apple
+    /// Haas のモデルファイル。`recognitionEngine == .haas` のとき必須。
+    var haasModelURL: URL?
+    /// Haas の推論 actor（モデルを保持し続け、セッションをまたいで再利用する）。
+    let haas = HaasEngine()
+    /// 録音中のライブ表示で Haas に認識させる間隔。
+    private static let haasPreviewInterval: Duration = .milliseconds(500)
+    /// 停止時の最終認識の上限（モデル未読み込みからの読み込みも含む）。
+    private static let haasFinalTimeout: Double = 20
+
+    /// 今のセッションが Haas で動いているか（stop の分岐に使う）。
+    private var haasSamples: HaasSampleBuffer?
+    private var haasPreviewTask: Task<Void, Never>?
+    private var haasSessionURL: URL?
 
     /// 取り込み用エンジン。セッションごとに作り直す（使い回さない）。
     /// 単一インスタンスを使い回すと、開始/停止サイクルをまたいでリアルタイム状態が
@@ -85,6 +106,10 @@ final class TranscriptionService {
     /// `beginSession` で得た世代でセットアップを行う。途中で世代が変わっていたら
     /// （stop / 新しい beginSession が走ったら）中断し、`.listening` へは遷移しない。
     func runSession(generation gen: Int) async {
+        if recognitionEngine == .haas, let url = haasModelURL {
+            await runHaasSession(generation: gen, modelURL: url)
+            return
+        }
         do {
             // .volatileResults 単独だと暫定結果が約12秒周期のバッチでしか届かず、
             // 短い発話では停止まで liveText が空のまま（HUD が「…」固定）になる。
@@ -172,12 +197,135 @@ final class TranscriptionService {
         }
     }
 
+    // MARK: - Haas
+
+    /// Haas で録音セッションを始める。録音はモデルの読み込みを待たずに始め、
+    /// 読み込み（初回のみ数秒）はライブ表示・最終認識の側で待つ。
+    private func runHaasSession(generation gen: Int, modelURL: URL) async {
+        do {
+            guard let format = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: Double(HaasModel.sampleRate), channels: 1, interleaved: false)
+            else { throw TranscriptionError.audioFormatUnavailable }
+            let converter = BufferConverter(outputFormat: format)
+            let samples = HaasSampleBuffer()
+
+            let engine = AVAudioEngine()
+            selectInputDevice(on: engine)
+            let recordingFormat = engine.inputNode.outputFormat(forBus: 0)
+            // タップはオーディオのリアルタイムスレッドで呼ばれるため @Sendable で非隔離にする。
+            engine.inputNode.installTap(onBus: 0, bufferSize: 4096, format: recordingFormat) { @Sendable buffer, _ in
+                guard let converted = try? converter.convert(buffer),
+                      let channel = converted.floatChannelData else { return }
+                samples.append(UnsafeBufferPointer(start: channel[0], count: Int(converted.frameLength)))
+            }
+            guard session.isCurrent(gen) else {
+                engine.inputNode.removeTap(onBus: 0)
+                return
+            }
+            engine.prepare()
+            try engine.start()
+
+            self.engine = engine
+            haasSamples = samples
+            haasSessionURL = modelURL
+            haasPreviewTask = Task { [weak self] in
+                await self?.runHaasPreview(generation: gen, samples: samples, url: modelURL)
+            }
+            session.commitListening(gen)
+            syncPhase()
+        } catch {
+            if session.fail(gen, message: error.localizedDescription) {
+                cleanup()
+                syncPhase()
+            }
+        }
+    }
+
+    /// 録音中、一定間隔で録音済み全体を認識し直してライブ表示を更新する。
+    private func runHaasPreview(generation gen: Int, samples: HaasSampleBuffer, url: URL) async {
+        var lastCount = 0
+        while !Task.isCancelled, session.isCurrent(gen) {
+            try? await Task.sleep(for: Self.haasPreviewInterval)
+            let count = samples.count
+            // 0.3 秒未満や増えていないときは認識しない。
+            guard count > lastCount, count >= HaasModel.sampleRate * 3 / 10 else { continue }
+            lastCount = count
+            let snapshot = samples.snapshot()
+            do {
+                let text = try await haas.transcribe(snapshot, url: url, session: gen)
+                guard !Task.isCancelled, session.isCurrent(gen) else { return }
+                liveText = text
+            } catch {
+                txLog.error("haas preview failed: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+        }
+    }
+
+    /// Haas セッションを止めて、録音全体を認識した確定テキストを返す。
+    private func stopHaas(samples: HaasSampleBuffer, url: URL, generation gen: Int) async -> String {
+        haasPreviewTask?.cancel()
+        let snapshot = samples.snapshot()
+        guard snapshot.count >= HaasModel.sampleRate / 10 else { return "" }
+        let haas = self.haas
+        let result = await withTimeout(seconds: Self.haasFinalTimeout) {
+            do {
+                return Result<String, Error>.success(try await haas.transcribe(snapshot, url: url, session: gen))
+            } catch {
+                return .failure(error)
+            }
+        }
+        switch result {
+        case .success(let text)?:
+            liveText = text
+            return text
+        case .failure(let error)?:
+            txLog.error("haas final transcription failed: \(error.localizedDescription, privacy: .public)")
+            return liveText
+        case nil:
+            txLog.warning("haas final transcription timed out; using preview text")
+            return liveText
+        }
+    }
+
+    /// Haas のモデルを先読みする（設定で Haas を選んだとき・起動時）。録音開始時の待ちをなくす。
+    func prewarmHaas(url: URL) {
+        let haas = self.haas
+        Task {
+            do {
+                try await haas.load(url: url)
+            } catch {
+                txLog.error("haas prewarm failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Haas のモデルを解放する（Apple へ切り替えたとき・モデル削除時）。
+    func unloadHaas() {
+        let haas = self.haas
+        Task { await haas.unload() }
+    }
+
+    // MARK: - 停止
+
     /// 録音を停止し、確定テキストを返す。
     @discardableResult
     func stop() async -> String {
         // 進行中の runSession を無効化する（preparing 中でも .listening 化を止める）。
         // stop() は世代を進め、停止処理が必要（＝進行中だった）かを返す。
+        let stoppingGeneration = session.generation
         guard session.stop() else { return assembler.finalizedText }
+
+        if let samples = haasSamples, let url = haasSessionURL {
+            defer {
+                cleanup()
+                session.finishStop()
+                syncPhase()
+            }
+            engine?.stop()
+            engine?.inputNode.removeTap(onBus: 0)
+            return await stopHaas(samples: samples, url: url, generation: stoppingGeneration)
+        }
 
         // どの経路で抜けても必ずリソースを解放し phase を idle に戻す（「認識中」固着の保険）。
         // 現状 engine.stop()/removeTap は throws ではないが、将来の早期 return / await
@@ -247,6 +395,10 @@ final class TranscriptionService {
     }
 
     private func cleanup() {
+        haasPreviewTask?.cancel()
+        haasPreviewTask = nil
+        haasSamples = nil
+        haasSessionURL = nil
         resultsTask?.cancel()
         resultsTask = nil
         inputContinuation = nil

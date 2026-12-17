@@ -39,6 +39,15 @@ mkdir -p "$APP/Contents/Resources"
 cp "$BIN_DIR/whisperkun" "$APP/Contents/MacOS/Whisperkun"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 
+# MLX（Haas-ja 音声認識）の Metal シェーダ。SwiftPM が生成するリソースバンドルを Resources に置くと、
+# MLX が実行時に Bundle.main の Resources から default.metallib を見つける。無いと GPU 推論が起動しない。
+MLX_BUNDLE="$BIN_DIR/mlx-swift_Cmlx.bundle"
+if [[ ! -f "$MLX_BUNDLE/Contents/Resources/default.metallib" ]]; then
+  echo "error: $MLX_BUNDLE に default.metallib がありません（Metal Toolchain: xcodebuild -downloadComponent MetalToolchain）" >&2
+  exit 1
+fi
+cp -R "$MLX_BUNDLE" "$APP/Contents/Resources/"
+
 # ローカライズ（OS の言語に追従）。各 *.lproj を Resources へコピーする。
 for lproj in "$ROOT"/Resources/*.lproj; do
   [[ -d "$lproj" ]] && cp -R "$lproj" "$APP/Contents/Resources/"
