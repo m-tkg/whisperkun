@@ -107,7 +107,10 @@ base 必須チェックリストの実装対応（実装済み）:
   32 要素ごとの fp16 スケール）は `TernaryPacking` で MLX の 2bit affine 量子化（scale=s, bias=-s）へ誤差なく詰め直す。
   常駐メモリは約 300MB。初回推論は GPU カーネル準備で数秒かかるため、読み込み時に `warmUp()` する。
 - **スレッド**: MLX はスレッド安全でないため、モデルは `HaasEngine`（専用の直列キューを executor にした actor）に閉じる。
-- **録音中の表示**: 16kHz 波形を蓄積し、0.5 秒ごとに全体を認識し直して `liveText` を更新、停止時に全体を認識して確定。
+- **録音中の表示**: 16kHz 波形を蓄積し、前回の認識完了から 0.2 秒ごとに全体を認識し直して `liveText` を更新、停止時に全体を認識して確定。
+  停止すると phase は `.finalizing`（HUD「確定中」）になり、途中表示の認識タスクをキャンセルする（`HaasEngine` は区間の合間・
+  デコード途中でキャンセルを見て actor を手放すので、確定認識が待たされない）。所要時間は notice ログ
+  （`timing: haas preview|first text|final`、モデル読み込みは `model loaded in`）で追える。
   30 秒を超える音声は `HaasAudioSegmenter`（参照実装と同じ規則）で区切り、確定済み区間の結果はセッション内でキャッシュする。
 - **ビルド**: mlx-swift の Metal シェーダは SwiftPM が `mlx-swift_Cmlx.bundle/default.metallib` に生成する。
   **Metal Toolchain が必要**（`xcodebuild -downloadComponent MetalToolchain`、CI でも導入する）。`Scripts/bundle.sh` が

@@ -19,8 +19,9 @@ import Testing
 
         let needsStop = session.stop()
         #expect(needsStop)
-        // 停止処理の完了までは phase を変えない（「認識中」表示を保つ）。
-        #expect(session.phase == .listening)
+        // 停止後は確定処理が終わるまで「確定中」。録音中とは区別するが、停止処理中なので isRunning は保つ。
+        #expect(session.phase == .finalizing)
+        #expect(session.isRunning)
 
         session.finishStop()
         #expect(session.phase == .idle)
@@ -108,5 +109,25 @@ import Testing
         let needsStop = session.stop()
         #expect(!needsStop)
         #expect(session.phase == .failed("boom"))
+    }
+
+    @Test func preparing中のstopはfinalizingにしない() {
+        var session = TranscriptionSession()
+        _ = session.begin()
+        _ = session.stop()
+        #expect(session.phase == .preparing)
+    }
+
+    @Test func finalizing中のcommitやstopで録音中に戻らない() {
+        var session = TranscriptionSession()
+        let gen = session.begin()
+        session.commitListening(gen)
+        _ = session.stop()
+        let committed = session.commitListening(gen)
+        #expect(!committed)
+        _ = session.stop()
+        #expect(session.phase == .finalizing)
+        session.finishStop()
+        #expect(session.phase == .idle)
     }
 }

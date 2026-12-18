@@ -43,8 +43,11 @@ actor HaasEngine {
     }
 
     /// 16kHz モノラル波形を文字起こしする。必要ならその場でモデルを読み込む。
+    /// 呼び出し元のタスクがキャンセルされると、区間の合間またはデコード途中で `CancellationError` を投げて手放す
+    /// （直列 actor なので、停止時の確定認識が途中表示の認識を待たされないようにする）。
     /// - Parameter session: 録音セッションの世代。同じ世代の間は波形の先頭が変わらない前提で区間結果を再利用する。
     func transcribe(_ samples: [Float], url: URL, session: Int) throws -> String {
+        try Task.checkCancellation()
         try load(url: url)
         guard let model else { return "" }
         if session != cacheSession {
@@ -60,7 +63,8 @@ actor HaasEngine {
                 parts.append(cached)
                 continue
             }
-            let text = model.transcribeSegment(Array(samples[range]))
+            try Task.checkCancellation()
+            let text = try model.transcribeSegment(Array(samples[range]), isCancelled: { Task.isCancelled })
             if !isLast { cache[range] = text }
             parts.append(text)
         }

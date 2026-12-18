@@ -3,6 +3,7 @@ public enum TranscriptionPhase: Equatable, Sendable {
     case idle
     case preparing      // モデル/言語アセットの準備中
     case listening      // 録音・認識中
+    case finalizing     // 録音を止め、確定テキストを待っている
     case failed(String)
 }
 
@@ -18,7 +19,7 @@ public enum TranscriptionPhase: Equatable, Sendable {
 /// - `commitListening(_:)` … 準備完了。現行世代なら `.listening` へ
 /// - `fail(_:message:)` … 現行世代の失敗のみ反映（古い世代は stop 側が状態を持つ）
 /// - `forceFail(message:)` … 結果ストリームのエラーなど世代によらない失敗
-/// - `stop()` … 世代を進めて進行中セットアップを無効化。停止処理が必要なら true
+/// - `stop()` … 世代を進めて進行中セットアップを無効化し、録音中なら `.finalizing` へ。停止処理が必要なら true
 /// - `finishStop()` … 停止処理の完了。`.idle` へ戻す
 public struct TranscriptionSession: Sendable, Equatable {
     public private(set) var phase: TranscriptionPhase = .idle
@@ -26,9 +27,9 @@ public struct TranscriptionSession: Sendable, Equatable {
 
     public init() {}
 
-    /// 録音・準備が進行中か（`.preparing` / `.listening`）。
+    /// 録音・準備・確定待ちが進行中か（`.preparing` / `.listening` / `.finalizing`）。
     public var isRunning: Bool {
-        phase == .preparing || phase == .listening
+        phase == .preparing || phase == .listening || phase == .finalizing
     }
 
     /// セッションを開始する。世代を進め `.preparing` にし、その世代を返す。
@@ -66,9 +67,10 @@ public struct TranscriptionSession: Sendable, Equatable {
 
     /// 停止する。世代を進めて進行中のセットアップを無効化し、
     /// 停止処理（リソース解放・確定待ち）が必要（＝進行中だった）なら true を返す。
-    /// phase は停止処理の完了（`finishStop`）まで変えない（「認識中」表示を保つ従来挙動）。
+    /// 録音中だったなら `.finalizing`（確定待ち）へ移し、停止処理の完了（`finishStop`）で `.idle` に戻る。
     public mutating func stop() -> Bool {
         generation += 1
+        if phase == .listening { phase = .finalizing }
         return isRunning
     }
 
