@@ -35,12 +35,12 @@ final class DictationCoordinator {
 
     /// ユーザーが選んだ認識エンジン（実際に使うものは言語・モデル有無で録音開始時に決める）。
     var preferredEngine: TranscriptionEngine = .apple
-    /// 取得済みの Haas モデル（未取得なら nil）。
-    var haasModelURL: URL?
+    /// 使う Haas モデル（選んだ版が未取得なら nil）。
+    var haasModel: HaasModelSelection?
 
     /// 今の設定で実際に使う認識エンジン。
     var resolvedEngine: TranscriptionEngine {
-        TranscriptionEngine.resolve(preferred: preferredEngine, localeID: defaultLocaleID, haasModelReady: haasModelURL != nil)
+        TranscriptionEngine.resolve(preferred: preferredEngine, localeID: defaultLocaleID, haasModelReady: haasModel != nil)
     }
 
     /// 録音開始時に SwiftData から最新データを取得するためのプロバイダ。
@@ -140,7 +140,7 @@ final class DictationCoordinator {
         transcription.locale = Locale(identifier: defaultLocaleID)
         transcription.inputDeviceUID = inputDeviceUID
         transcription.recognitionEngine = resolvedEngine
-        transcription.haasModelURL = haasModelURL
+        transcription.haasModel = haasModel
 
         // AI整形を使うなら、発話中にモデルを読み込んでおき確定後のレイテンシを下げる。
         if aiFormattingEnabled {

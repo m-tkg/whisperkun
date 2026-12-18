@@ -2,7 +2,7 @@ import Foundation
 import MLX
 import whisperkunCore
 
-/// Haas-ja-v1.0-Ternary による日本語音声認識（オンデバイス・MLX）。
+/// Haas-ja による日本語音声認識（オンデバイス・MLX）。v1.0-Ternary（redux 形式）と v1.5（mlx 形式）に対応する。
 ///
 /// 16kHz モノラルの Float 波形を受け取り、30 秒以下の区間に分けて文字起こしする。
 /// MLX はスレッド安全ではないため、1 インスタンスは常に同じ直列実行文脈から使うこと
@@ -15,14 +15,25 @@ public final class HaasModel {
     private let vocabulary: SentencePieceDecoder
 
     /// - Parameters:
-    ///   - url: `haas-ja-ternary.safetensors` の場所。
+    ///   - url: モデルの safetensors の場所（mlx 形式は同じフォルダに `tokenizer.model` が要る）。
     ///   - precision: エンコーダの計算精度。既定は float16。
-    public init(url: URL, precision: DType = .float16) throws {
+    ///   - linearBits: 浮動小数の重みを持つモデルで、エンコーダの線形層を読み込み時に量子化するビット数
+    ///     （4 / 8 など。nil なら量子化しない）。三値モデルでは無視する。
+    public init(url: URL, precision: DType = .float16, linearBits: Int? = nil) throws {
         let weights = try HaasWeights(url: url)
         vocabulary = try SentencePieceDecoder(modelProto: try weights.vocabulary())
         decoder = try HaasDecoder(weights: weights)
-        encoder = try HaasEncoder(weights: weights, dtype: precision)
+        encoder = try HaasEncoder(weights: weights, dtype: precision, linearBits: linearBits)
         encoder.materialize()
+    }
+
+    /// `intended` 出力（フィラーや言い直しを除く）に対応しているか（v1.5 以降）。
+    public var supportsIntended: Bool { decoder.intendedTerm != nil }
+
+    /// true なら `intended`、false なら `verbatim`（既定）で書き起こす。非対応のモデルでは効かない。
+    public var intended: Bool {
+        get { decoder.intended }
+        set { decoder.intended = newValue }
     }
 
     /// GPU カーネルの準備を済ませるため、短い無音で 1 回推論しておく（初回だけ数秒かかるため）。

@@ -190,7 +190,44 @@ import Testing
     }
 
     @Test func 取得URLはコミット固定() {
-        #expect(HaasModelInfo.downloadURL.absoluteString.contains("/resolve/\(HaasModelInfo.revision)/"))
-        #expect(HaasModelInfo.sha256.count == 64)
+        for version in HaasModelVersion.allCases {
+            #expect(!version.files.isEmpty)
+            for file in version.files {
+                #expect(file.downloadURL.absoluteString.contains("/resolve/\(version.revision)/\(file.name)"))
+                #expect(file.sha256.count == 64)
+                #expect(file.byteCount > 0)
+            }
+        }
+    }
+
+    @Test func 合計サイズは各ファイルの和() {
+        for version in HaasModelVersion.allCases {
+            #expect(version.totalBytes == version.files.reduce(0) { $0 + $1.byteCount })
+        }
+    }
+
+    @Test func v1_0は従来の場所と同じファイル名() {
+        // 既存ユーザーが取得済みの v1.0 をそのまま使えるよう、保存先（Models 直下）とファイル名を変えない。
+        #expect(HaasModelVersion.v1_0.subfolder == nil)
+        #expect(HaasModelVersion.v1_0.weightsFileName == "haas-ja-ternary.safetensors")
+        #expect(HaasModelVersion.v1_0.linearBits == nil)
+        #expect(!HaasModelVersion.v1_0.supportsIntended)
+    }
+
+    @Test func v1_5は専用フォルダに置き4bitで読み込む() {
+        #expect(HaasModelVersion.v1_5.subfolder != nil)
+        #expect(HaasModelVersion.v1_5.files.contains { $0.name == "tokenizer.model" })
+        #expect(HaasModelVersion.v1_5.files.contains { $0.name == HaasModelVersion.v1_5.weightsFileName })
+        #expect(HaasModelVersion.v1_5.linearBits == 4)
+        #expect(HaasModelVersion.v1_5.supportsIntended)
+    }
+
+    @Test func 版の既定は取得済みのv1_0があればv1_0() {
+        // 既存ユーザーはそのまま v1.0 を使い続け（勝手に Apple へ落ちない）、新規は v1.5。
+        #expect(HaasModelVersion.defaultVersion(storedRawValue: nil, legacyModelExists: true) == .v1_0)
+        #expect(HaasModelVersion.defaultVersion(storedRawValue: nil, legacyModelExists: false) == .v1_5)
+        #expect(HaasModelVersion.defaultVersion(storedRawValue: "v1.0", legacyModelExists: false) == .v1_0)
+        #expect(HaasModelVersion.defaultVersion(storedRawValue: "v1.5", legacyModelExists: true) == .v1_5)
+        #expect(HaasModelVersion.defaultVersion(storedRawValue: "bogus", legacyModelExists: false) == .v1_5)
     }
 }

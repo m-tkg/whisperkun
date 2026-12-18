@@ -16,19 +16,36 @@ public enum HaasError: Error, LocalizedError, Equatable {
     }
 }
 
-/// 2bit affine 量子化された線形層の重み（MLX `quantizedMM` にそのまま渡せる形）。
-struct QuantizedWeight {
-    let weight: MLXArray  // [out, in/16] UInt32
-    let scales: MLXArray  // [out, in/32]
-    let biases: MLXArray  // [out, in/32]（= -scales）
+/// エンコーダの線形層の重み。量子化済み（MLX `quantizedMM` にそのまま渡せる形）か、浮動小数のまま。
+enum LinearWeight {
+    /// affine 量子化。三値重みは 2bit・group 32（biases = -scales）。
+    case quantized(weight: MLXArray, scales: MLXArray, biases: MLXArray, groupSize: Int, bits: Int)
+    /// 量子化しない重み。[in, out]（転置済み）。
+    case dense(MLXArray)
+
+    var arrays: [MLXArray] {
+        switch self {
+        case .quantized(let w, let s, let b, _, _): [w, s, b]
+        case .dense(let w): [w]
+        }
+    }
 }
 
-/// `haas-ja-redux-v1` 形式の safetensors を読み、CPU 用の Float 配列と MLX 配列を取り出す。
+/// Haas の safetensors を読み、CPU 用の Float 配列と MLX 配列を取り出す。
 ///
-/// ファイルは mmap で開き、使う分だけ読み出す。三値重み（ternary）は MLX の 2bit 量子化へ
-/// 誤差なく詰め直す（`TernaryPacking`）。int8 重みは行スケールを掛けて Float に戻す。
+/// 対応する形式は 2 つ。
+/// - `haas-ja-redux-v1`（Haas-ja-v1.0-Ternary）: 三値重み（ternary）は MLX の 2bit 量子化へ誤差なく
+///   詰め直す（`TernaryPacking`）。int8 重みは行スケールを掛けて Float に戻す。畳み込みは torch のレイアウト。
+/// - `mlx`（haas-ja-local が NeMo から変換した Haas-ja-v1.5 など）: 全テンソルが浮動小数。
+///   畳み込みは MLX のレイアウト。トークナイザは同じフォルダの `tokenizer.model`。
+///
+/// ファイルは mmap で開き、使う分だけ読み出す。
 final class HaasWeights {
+    enum Format { case redux, mlx }
+
     let header: SafetensorsHeader
+    let format: Format
+    private let url: URL
     private let data: Data
     /// key → (kind, width, shape)
     private let specs: [String: (kind: String, width: Int, shape: [Int])]
@@ -36,6 +53,14 @@ final class HaasWeights {
     init(url: URL) throws {
         let data = try Data(contentsOf: url, options: .alwaysMapped)
         let header = try SafetensorsHeader(data: data, fileSize: data.count)
+        self.url = url
+        if header.metadata["format"] == "mlx" {
+            self.data = data
+            self.header = header
+            self.format = .mlx
+            self.specs = [:]
+            return
+        }
         guard header.metadata["format"] == TernaryPacking.format,
               let specText = header.metadata["spec"],
               let specJSON = try? JSONSerialization.jsonObject(with: Data(specText.utf8)) as? [String: [Any]]
@@ -48,7 +73,12 @@ final class HaasWeights {
         }
         self.data = data
         self.header = header
+        self.format = .redux
         self.specs = specs
+    }
+
+    func contains(_ key: String) -> Bool {
+        header.entries[key] != nil
     }
 
     private func entry(_ key: String) throws -> SafetensorsHeader.Entry {
@@ -117,11 +147,38 @@ final class HaasWeights {
         return MLXArray(values, resolved).asType(dtype)
     }
 
-    /// 三値重みを MLX の 2bit 量子化形式で返す。形状は [out, in]（末尾の 1 は畳み込み由来なので潰す）。
-    func quantized(_ key: String, scaleType: DType) throws -> QuantizedWeight {
-        guard let spec = specs[key], spec.kind == "ternary", spec.width == 32 else {
-            throw HaasError.unexpectedTensor(key)
+    /// 線形層（または 1×1 畳み込み）の重みを [out, in] として読み、`LinearWeight` にする。
+    ///
+    /// 三値重みは MLX の 2bit 量子化形式へ詰め直す（`scaleType` はスケールの型）。浮動小数の重みは
+    /// `bits` を指定すると読み込み時に affine 量子化（group 64）し、nil なら `dtype` のまま持つ。
+    func linear(_ key: String, dtype: DType, scaleType: DType, bits: Int?) throws -> LinearWeight {
+        if let spec = specs[key] {
+            guard spec.kind == "ternary", spec.width == 32 else { throw HaasError.unexpectedTensor(key) }
+            return try ternary(key, spec: spec, scaleType: scaleType)
         }
+        let shape = try self.shape(key)
+        let matrixShape = [shape[0], shape.dropFirst().reduce(1, *)]
+        let entry = try entry(key)
+        // 16bit 浮動小数はファイルのバイト列から直接 MLX 配列にする（Float 配列への展開を挟まない）
+        let matrix: MLXArray = switch entry.dtype {
+        case "BF16": MLXArray(try bytes(key), matrixShape, dtype: .bfloat16).asType(dtype)
+        case "F16": MLXArray(try bytes(key), matrixShape, dtype: .float16).asType(dtype)
+        default: try array(key, dtype: dtype, shape: matrixShape)
+        }
+        guard let bits else {
+            let dense = matrix.transposed()
+            eval(dense)
+            return .dense(dense)
+        }
+        let (weight, scales, quantBiases) = MLX.quantized(matrix, groupSize: 64, bits: bits)
+        let biases = quantBiases ?? MLXArray.zeros(like: scales)
+        // 遅延評価のままだと元の浮動小数行列が全層ぶん残り、読み込み時のピークメモリが数 GB になる。
+        // 層ごとに評価して元の行列を手放す。
+        eval(weight, scales, biases)
+        return .quantized(weight: weight, scales: scales, biases: biases, groupSize: 64, bits: bits)
+    }
+
+    private func ternary(_ key: String, spec: (kind: String, width: Int, shape: [Int]), scaleType: DType) throws -> LinearWeight {
         let out = spec.shape[0]
         let inputs = spec.shape.dropFirst().reduce(1, *)
         guard inputs % 32 == 0 else { throw HaasError.unexpectedTensor(key) }
@@ -135,11 +192,15 @@ final class HaasWeights {
         guard scaleEntry.dtype == "F16" else { throw HaasError.unexpectedTensor(key + "_scale") }
         let scales = MLXArray(try bytes(key + "_scale"), [out, inputs / 32], dtype: .float16).asType(scaleType)
         let weight = MLXArray(packed, [out, inputs / 16])
-        return QuantizedWeight(weight: weight, scales: scales, biases: -scales)
+        return .quantized(weight: weight, scales: scales, biases: -scales, groupSize: 32, bits: 2)
     }
 
     /// 埋め込み済みの SentencePiece モデル。
+    /// redux 形式は埋め込み済み、mlx 形式は同じフォルダの `tokenizer.model`。
     func vocabulary() throws -> Data {
-        try bytes("vocab")
+        if contains("vocab") { return try bytes("vocab") }
+        let file = url.deletingLastPathComponent().appendingPathComponent("tokenizer.model")
+        guard let data = try? Data(contentsOf: file) else { throw HaasError.missingTensor("tokenizer.model") }
+        return data
     }
 }
