@@ -44,18 +44,28 @@ public final class HaasModel {
 
     /// 30 秒以下の 1 区間を文字起こしする（区間分けは `HaasAudioSegmenter`）。
     public func transcribeSegment(_ samples: [Float]) -> String {
+        (try? transcribeSegment(samples, isCancelled: { false })) ?? ""
+    }
+
+    /// 中断できる版。`isCancelled` が true を返すと、エンコード前またはデコードの途中で
+    /// `CancellationError` を投げて打ち切る（録音停止時に途中表示用の認識を早く手放すため）。
+    public func transcribeSegment(_ samples: [Float], isCancelled: () -> Bool) throws -> String {
+        defer { MLX.Memory.clearCache() }
+        if isCancelled() { throw CancellationError() }
         let (encoded, length) = encoder.encode(samples)
         let frames = encoded.asArray(Float.self)  // [n, 640]
         let width = HaasDecoder.hidden
-        let tokens = frames.withUnsafeBufferPointer { audio in
-            TDTGreedyDecoder.decode(
+        let tokens = try frames.withUnsafeBufferPointer { audio in
+            try TDTGreedyDecoder.decode(
                 frames: length,
                 blank: HaasDecoder.blank,
                 initial: decoder.initialState(),
-                joint: { t, state in decoder.choose(audio: audio.baseAddress! + t * width, state: state) },
+                joint: { t, state in
+                    if isCancelled() { throw CancellationError() }
+                    return decoder.choose(audio: audio.baseAddress! + t * width, state: state)
+                },
                 advance: { state, token in decoder.step(state, token: token) })
         }
-        MLX.Memory.clearCache()
         return vocabulary.decode(tokens)
     }
 }

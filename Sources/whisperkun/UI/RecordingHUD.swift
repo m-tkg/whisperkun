@@ -57,6 +57,7 @@ struct RecordingHUDView: View {
         switch transcription.phase {
         case .preparing: return String(localized: "準備中")
         case .listening: return String(localized: "認識中")
+        case .finalizing: return String(localized: "確定中")
         case .failed: return String(localized: "エラー")
         case .idle: return ""
         }
@@ -67,6 +68,7 @@ struct RecordingHUDView: View {
         if state.isFormatting { return .purple }
         switch transcription.phase {
         case .listening: return .green
+        case .finalizing: return .orange
         case .preparing: return .secondary
         case .failed: return .red
         case .idle: return .secondary
@@ -90,6 +92,8 @@ struct RecordingHUDView: View {
                     .symbolEffect(.variableColor.iterative, options: .repeating)
             case .preparing:
                 ProgressView().controlSize(.small)
+            case .finalizing:
+                ProgressView().controlSize(.small).tint(.orange)
             case .failed:
                 Image(systemName: "exclamationmark.triangle.fill").font(.title).foregroundStyle(.red)
             case .idle:

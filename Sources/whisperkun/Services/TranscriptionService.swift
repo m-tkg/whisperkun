@@ -243,8 +243,11 @@ final class TranscriptionService {
     }
 
     /// 録音中、一定間隔で録音済み全体を認識し直してライブ表示を更新する。
+    /// 1 回ごとの所要時間と、録音開始から最初に文字が出るまでの時間をログに残す（遅い環境の切り分け用）。
     private func runHaasPreview(generation gen: Int, samples: HaasSampleBuffer, url: URL) async {
+        let sessionStart = ContinuousClock.now
         var lastCount = 0
+        var shownFirstText = false
         while !Task.isCancelled, session.isCurrent(gen) {
             try? await Task.sleep(for: Self.haasPreviewInterval)
             let count = samples.count
@@ -252,10 +255,20 @@ final class TranscriptionService {
             guard count > lastCount, count >= HaasModel.sampleRate * 3 / 10 else { continue }
             lastCount = count
             let snapshot = samples.snapshot()
+            let started = ContinuousClock.now
             do {
                 let text = try await haas.transcribe(snapshot, url: url, session: gen)
                 guard !Task.isCancelled, session.isCurrent(gen) else { return }
+                let ms = (ContinuousClock.now - started) / .milliseconds(1)
+                txLog.notice("timing: haas preview \(Int(ms), privacy: .public)ms for \(Self.seconds(snapshot.count), format: .fixed(precision: 1), privacy: .public)s audio")
+                if !shownFirstText, !text.isEmpty {
+                    shownFirstText = true
+                    let sinceStart = (ContinuousClock.now - sessionStart) / .milliseconds(1)
+                    txLog.notice("timing: haas first text \(Int(sinceStart), privacy: .public)ms after listening")
+                }
                 liveText = text
+            } catch is CancellationError {
+                return
             } catch {
                 txLog.error("haas preview failed: \(error.localizedDescription, privacy: .public)")
                 return
@@ -263,8 +276,13 @@ final class TranscriptionService {
         }
     }
 
+    private static func seconds(_ sampleCount: Int) -> Double {
+        Double(sampleCount) / Double(HaasModel.sampleRate)
+    }
+
     /// Haas セッションを止めて、録音全体を認識した確定テキストを返す。
     private func stopHaas(samples: HaasSampleBuffer, url: URL, generation gen: Int) async -> String {
+        // 途中表示の認識はキャンセルすると区間の合間・デコード途中で actor を手放すので、確定認識がすぐ始まる。
         haasPreviewTask?.cancel()
         let snapshot = samples.snapshot()
         guard snapshot.count >= HaasModel.sampleRate / 10 else { return "" }
@@ -272,7 +290,7 @@ final class TranscriptionService {
         let started = ContinuousClock.now
         defer {
             let ms = (ContinuousClock.now - started) / .milliseconds(1)
-            txLog.notice("timing: haas final \(Int(ms), privacy: .public)ms for \(Double(snapshot.count) / Double(HaasModel.sampleRate), format: .fixed(precision: 1), privacy: .public)s audio")
+            txLog.notice("timing: haas final \(Int(ms), privacy: .public)ms for \(Self.seconds(snapshot.count), format: .fixed(precision: 1), privacy: .public)s audio")
         }
         let result = await withTimeout(seconds: Self.haasFinalTimeout) {
             do {
@@ -321,6 +339,8 @@ final class TranscriptionService {
         // stop() は世代を進め、停止処理が必要（＝進行中だった）かを返す。
         let stoppingGeneration = session.generation
         guard session.stop() else { return assembler.finalizedText }
+        // 録音中だったなら「確定中」を表示する（確定テキストを待つ間、録音中に見えないように）。
+        syncPhase()
 
         if let samples = haasSamples, let url = haasSessionURL {
             defer {

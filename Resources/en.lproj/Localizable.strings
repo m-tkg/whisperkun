@@ -152,3 +152,4 @@
 "モデルの配布ページ" = "Model page";
 "ダウンロードに失敗しました（HTTP %lld）" = "Download failed (HTTP %lld)";
 "ダウンロードしたファイルが壊れています（ハッシュ不一致）" = "The downloaded file is corrupted (checksum mismatch)";
+"確定中" = "Finalizing";
