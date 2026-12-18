@@ -4,8 +4,11 @@ macOS のメニューバー常駐型の音声入力（ディクテーション�
 **オンデバイス**で文字起こし → 後処理（用語辞書の置換・AI整形）→ 前面アプリへ自動入力する。
 
 - オンデバイス文字起こし（Speech framework / `SpeechAnalyzer`）
-- 日本語向けの高精度エンジン **Haas-ja**（[Haas-ja-v1.0-Ternary](https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary)、Apache-2.0）を選択可能。
-  MLX で Mac の GPU 上に移植・実行する（設定 > 一般 > 音声認識エンジン でモデル（175MB）を取得して切り替え）
+- 日本語向けの高精度エンジン **Haas-ja** を選択可能（Apache-2.0）。MLX で Mac の GPU 上に移植・実行する
+  （設定 > 一般 > 音声認識エンジン で版を選び、モデルを取得して切り替え）。
+  - **v1.5**（[Haas-ja-v1.5-mlx](https://huggingface.co/basyauma-tech/Haas-ja-v1.5-mlx)、1.2GB）… 高精度・句読点つき。
+    読み込み時に 4bit 量子化（常駐約 350MB）。「フィラーや言い直しを除く」（`intended` 出力）に対応
+  - **v1.0**（[Haas-ja-v1.0-Ternary](https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary)、175MB）… 軽量
 - オンデバイス AI 整形（Foundation Models / Apple Intelligence。フィラー除去・句読点補完など、意味は変えない軽整形）
 - 単語単位のユーザー辞書（例: 「カルテ」→「KARTE」。ただし「カルティエ」内では置換しない）
 - グローバル修飾キーのホットキー（push-to-talk / トグル、左右の修飾キー・複数同時押し対応）
@@ -57,7 +60,8 @@ open "Whisperkun (Local).app"
 `haas-cli` で音声ファイルを文字起こしし、結果と処理時間を確認できる（開発用）。
 
 ```sh
-swift run -c release haas-cli <haas-ja-ternary.safetensors> audio.wav [--precision float16|bfloat16|float32]
+swift run -c release haas-cli <model.safetensors> audio.wav [--precision float16|bfloat16|float32] [--bits 4|8] [--intended] [--runs N]
+# v1.5（mlx 形式）は同じフォルダに tokenizer.model が要る。アプリと同じ条件は --bits 4
 ```
 
 ## アーキテクチャ
@@ -68,8 +72,9 @@ swift run -c release haas-cli <haas-ja-ternary.safetensors> audio.wav [--precisi
   - `DictionaryService` … 単語単位の用語置換（`NLTokenizer` の境界に一致する箇所のみ置換）
   - `DictionaryRule` … 置換ルール
   - `Release` … GitHub リリース情報モデル ＋ バージョン比較（`VersionComparator`）
-- **HaasKit**（ライブラリ / MLX）… Haas-ja-v1.0-Ternary の推論。log-mel 前処理と FastConformer エンコーダは
-  MLX（GPU）、KDA 予測網と TDT joint は Accelerate（CPU）。三値重みは MLX の 2bit 量子化へ誤差なく詰め直す
+- **HaasKit**（ライブラリ / MLX）… Haas-ja（v1.0-Ternary / v1.5）の推論。log-mel 前処理と FastConformer エンコーダは
+  MLX（GPU）、KDA 予測網と TDT joint は Accelerate（CPU）。v1.0 の三値重みは MLX の 2bit 量子化へ誤差なく詰め直し、
+  v1.5 の bf16 重みは読み込み時に 4bit affine 量子化する
 - **whisperkun**（実行ファイル / AppKit + SwiftUI）
   - `App/` … `WhisperkunApp`（MenuBarExtra ＋ Settings）、`AppState`（ルート状態・SwiftData ブリッジ）
   - `Pipeline/DictationCoordinator` … 録音→文字起こし→後処理→挿入の統括

@@ -40,6 +40,10 @@ final class HaasDecoder {
     private let pred: [Float], predBias: [Float]       // [640, 640]
     private let joint: [Float], jointBias: [Float]     // [3078, 640]
     let jointOutputs: Int
+    /// `intended` 出力用に予測網の入力へ毎ステップ足すベクトル [640]（v1.5 以降。無ければ nil）。
+    let intendedTerm: [Float]?
+    /// true なら `intended`（フィラーや言い直しを除く）で書き起こす。false は `verbatim`（既定）。
+    var intended = false
 
     init(weights w: HaasWeights) throws {
         embed = try w.floats("decoder.prediction.embed.weight")
@@ -68,6 +72,7 @@ final class HaasDecoder {
         joint = try w.floats("joint.joint_net.2.weight")
         jointBias = try w.floats("joint.joint_net.2.bias")
         jointOutputs = jointBias.count
+        intendedTerm = w.contains("mode_tags.prednet_term") ? try w.floats("mode_tags.prednet_term") : nil
         guard embed.count == (Self.blank + 1) * Self.hidden, jointOutputs > Self.blank + 1 else {
             throw HaasError.unexpectedTensor("decoder")
         }
@@ -96,6 +101,8 @@ final class HaasDecoder {
     func step(_ state: State, token: Int) -> State {
         var next = state
         var x = Array(embed[token * Self.hidden ..< (token + 1) * Self.hidden])
+        // 参照実装と同じく emb(y) + m（最初の blank にも足す）
+        if intended, let term = intendedTerm { vDSP.add(x, term, result: &x) }
         let heads = Self.kdaHeads, dim = Self.kdaDim
         for (li, w) in layers.enumerated() {
             let h = Self.layerNorm(x, w.normW, w.normB)

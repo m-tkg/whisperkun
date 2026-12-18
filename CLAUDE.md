@@ -98,14 +98,20 @@ base 必須チェックリストの実装対応（実装済み）:
 `TranscriptionEngine.resolve`（Core）で決め、**日本語ロケールかつモデル取得済みのときだけ Haas**、それ以外は Apple に
 フォールバックする（録音は必ず行う）。
 
-- **モデル**: [Haas-ja-v1.0-Ternary](https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary)（Apache-2.0、
-  FastConformer 24 層＋TDT、予測網は Kimi Delta Attention）。Python/PyTorch 版しか無いため `HaasKit` に移植した
-  （参照: 配布元の `haas.py` / `packing.py`）。取得は `HaasModelStore` が**コミット固定 URL＋SHA-256 照合**
-  （`HaasModelInfo`）で行い、`~/Library/Application Support/<bundle id>/Models/` に置く。版を上げるときは
-  revision / sha256 / byteCount を一緒に更新し、`haas-cli` で参照実装と出力が一致するか確かめる。
-- **推論**: 前処理とエンコーダは MLX（GPU, float16）、予測網と joint は Accelerate（CPU）。三値重み（5 trit/byte、
+- **モデルの版**（`HaasModelVersion`、設定「モデルの版」で選択）: 版ごとに配布ファイル（**コミット固定 URL＋SHA-256 照合**）、
+  保存先、読み込み方を持つ。取得・削除は `HaasModelStore` が版ごとに行い、`~/Library/Application Support/<bundle id>/Models/`
+  に置く（v1.0 は従来どおり直下、v1.5 は `Haas-ja-v1.5/`）。設定が未保存なら、取得済みの v1.0 があれば v1.0、無ければ v1.5。
+  - **v1.0**: [Haas-ja-v1.0-Ternary](https://huggingface.co/StudioYebisu-ship-it/Haas-ja-v1.0-Ternary)（非公式の三値圧縮版、
+    `haas-ja-redux-v1` 形式、175MB。参照: 配布元の `haas.py` / `packing.py`）。
+  - **v1.5**: [Haas-ja-v1.5-mlx](https://huggingface.co/basyauma-tech/Haas-ja-v1.5-mlx)（公式 third-intelligence/Haas-ja-v1.5 の
+    MLX 変換、`mlx` 形式・bf16・1.2GB＋`tokenizer.model`。参照: Haas-ja-v1.5-lite の `src/haas_ja_local/mlx_model.py`）。
+    テンソル名は v1.0 と同じで、畳み込みが MLX レイアウトなだけ（話者条件＝フォーカスモードの重みは含まれない）。
+    エンコーダの線形層を読み込み時に 4bit affine 量子化する（`linearBits`。層ごとに `eval` して元の行列を手放さないと
+    ピークメモリが数 GB になる）。`intended` 出力は `mode_tags.prednet_term` を予測網の入力に毎ステップ足す（SOS にも）。
+  - 版を上げる／足すときは `HaasModelVersion` の revision / files（sha256・byteCount）を更新し、`haas-cli` で出力を確かめる。
+- **推論**: 前処理とエンコーダは MLX（GPU, float16）、予測網と joint は Accelerate（CPU）。v1.0 の三値重み（5 trit/byte、
   32 要素ごとの fp16 スケール）は `TernaryPacking` で MLX の 2bit affine 量子化（scale=s, bias=-s）へ誤差なく詰め直す。
-  常駐メモリは約 300MB。初回推論は GPU カーネル準備で数秒かかるため、読み込み時に `warmUp()` する。
+  常駐メモリは v1.0 で約 230MB、v1.5（4bit）で約 340MB。初回推論は GPU カーネル準備で数秒かかるため、読み込み時に `warmUp()` する。
 - **スレッド**: MLX はスレッド安全でないため、モデルは `HaasEngine`（専用の直列キューを executor にした actor）に閉じる。
 - **録音中の表示**: 16kHz 波形を蓄積し、前回の認識完了から 0.2 秒ごとに全体を認識し直して `liveText` を更新、停止時に全体を認識して確定。
   停止すると phase は `.finalizing`（HUD「確定中」）になり、途中表示の認識タスクをキャンセルする（`HaasEngine` は区間の合間・

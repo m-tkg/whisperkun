@@ -4,7 +4,8 @@ import MLX
 /// Haas-ja の前処理（log-mel）とエンコーダ（FastConformer 24 層）を MLX で計算する。
 ///
 /// 参照実装（haas.py `frontend` / `encode` / `encoder_block`）を 1 発話（バッチ 1）向けに移植したもの。
-/// 三値の線形層は 2bit 量子化行列積で計算し、その他（畳み込み・正規化など）は `dtype` で計算する。
+/// 線形層は `LinearWeight`（三値なら 2bit 量子化行列積、浮動小数の重みは指定ビットで量子化するか
+/// そのまま）で計算し、その他（畳み込み・正規化など）は `dtype` で計算する。
 /// 出力は joint.enc で 640 次元へ射影済みのフレーム列（Float32）。
 final class HaasEncoder {
     static let layers = 24
@@ -18,12 +19,12 @@ final class HaasEncoder {
     static let minSamples = 480
 
     private struct Block {
-        let ff1Norm: (MLXArray, MLXArray), ff1a: QuantizedWeight, ff1b: QuantizedWeight
-        let attNorm: (MLXArray, MLXArray), q: QuantizedWeight, k: QuantizedWeight, v: QuantizedWeight
-        let pos: QuantizedWeight, out: QuantizedWeight, biasU: MLXArray, biasV: MLXArray
-        let convNorm: (MLXArray, MLXArray), pw1: QuantizedWeight, dw: MLXArray
-        let bnScale: MLXArray, bnShift: MLXArray, pw2: QuantizedWeight
-        let ff2Norm: (MLXArray, MLXArray), ff2a: QuantizedWeight, ff2b: QuantizedWeight
+        let ff1Norm: (MLXArray, MLXArray), ff1a: LinearWeight, ff1b: LinearWeight
+        let attNorm: (MLXArray, MLXArray), q: LinearWeight, k: LinearWeight, v: LinearWeight
+        let pos: LinearWeight, out: LinearWeight, biasU: MLXArray, biasV: MLXArray
+        let convNorm: (MLXArray, MLXArray), pw1: LinearWeight, dw: MLXArray
+        let bnScale: MLXArray, bnShift: MLXArray, pw2: LinearWeight
+        let ff2Norm: (MLXArray, MLXArray), ff2a: LinearWeight, ff2b: LinearWeight
         let outNorm: (MLXArray, MLXArray)
     }
 
@@ -37,7 +38,9 @@ final class HaasEncoder {
     private let jointEnc: MLXArray      // [1024, 640]（転置済み・Float32）
     private let jointEncBias: MLXArray
 
-    init(weights w: HaasWeights, dtype: DType) throws {
+    /// - Parameter linearBits: 浮動小数の重みを持つモデルで線形層を量子化するビット数（nil なら量子化しない）。
+    ///   三値モデルでは無視する（常に 2bit）。
+    init(weights w: HaasWeights, dtype: DType, linearBits: Int? = nil) throws {
         self.dtype = dtype
         let scaleType: DType = dtype == .float32 ? .float32 : .float16
 
@@ -48,10 +51,13 @@ final class HaasEncoder {
         window = MLXArray(padded)
         melBank = MLXArray(try w.rawFloats("preprocessor.featurizer.fb"), [128, 257]).transposed()
 
+        // 畳み込みの重み: redux は torch のレイアウト、mlx は MLX のレイアウトで保存されている
+        let torchLayout = w.format == .redux
         var preConv: [(MLXArray, MLXArray)] = []
         for j in [0, 2, 3, 5, 6] {
             let p = "encoder.pre_encode.conv.\(j)"
-            let weight = try w.array(p + ".weight", dtype: dtype).transposed(0, 2, 3, 1)
+            var weight = try w.array(p + ".weight", dtype: dtype)
+            if torchLayout { weight = weight.transposed(0, 2, 3, 1) }
             preConv.append((weight, try w.array(p + ".bias", dtype: dtype)))
         }
         self.preConv = preConv
@@ -64,9 +70,10 @@ final class HaasEncoder {
         var blocks: [Block] = []
         for i in 0..<Self.layers {
             let p = "encoder.layers.\(i)."
-            func q(_ name: String) throws -> QuantizedWeight {
-                try w.quantized(p + name + ".weight", scaleType: scaleType)
+            func q(_ name: String) throws -> LinearWeight {
+                try w.linear(p + name + ".weight", dtype: dtype, scaleType: scaleType, bits: linearBits)
             }
+            let depthwise = try w.array(p + "conv.depthwise_conv.weight", dtype: dtype)
             let mean = try w.rawFloats(p + "conv.batch_norm.running_mean")
             let variance = try w.rawFloats(p + "conv.batch_norm.running_var")
             let gamma = try w.rawFloats(p + "conv.batch_norm.weight")
@@ -85,7 +92,7 @@ final class HaasEncoder {
                 convNorm: try norm(p + "norm_conv"),
                 pw1: try q("conv.pointwise_conv1"),
                 // torch [C, 1, K] → MLX conv1d [C_out, K, C_in/groups]
-                dw: try w.array(p + "conv.depthwise_conv.weight", dtype: dtype).transposed(0, 2, 1),
+                dw: torchLayout ? depthwise.transposed(0, 2, 1) : depthwise,
                 bnScale: MLXArray(bnScale).asType(dtype), bnShift: MLXArray(bnShift).asType(dtype),
                 pw2: try q("conv.pointwise_conv2"),
                 ff2Norm: try norm(p + "norm_feed_forward2"),
@@ -103,7 +110,7 @@ final class HaasEncoder {
         for c in preConv { arrays += [c.weight, c.bias] }
         for b in blocks {
             for q in [b.ff1a, b.ff1b, b.q, b.k, b.v, b.pos, b.out, b.pw1, b.pw2, b.ff2a, b.ff2b] {
-                arrays += [q.weight, q.scales, q.biases]
+                arrays += q.arrays
             }
             arrays += [b.ff1Norm.0, b.ff1Norm.1, b.attNorm.0, b.attNorm.1, b.biasU, b.biasV, b.convNorm.0,
                        b.convNorm.1, b.dw, b.bnScale, b.bnShift, b.ff2Norm.0, b.ff2Norm.1, b.outNorm.0, b.outNorm.1]
@@ -183,8 +190,13 @@ final class HaasEncoder {
         return MLX.stacked([MLX.sin(a), MLX.cos(a)], axis: -1).reshaped(2 * n - 1, model)
     }
 
-    private func linear(_ x: MLXArray, _ w: QuantizedWeight) -> MLXArray {
-        quantizedMM(x, w.weight, scales: w.scales, biases: w.biases, transpose: true, groupSize: 32, bits: 2)
+    private func linear(_ x: MLXArray, _ w: LinearWeight) -> MLXArray {
+        switch w {
+        case .quantized(let weight, let scales, let biases, let groupSize, let bits):
+            quantizedMM(x, weight, scales: scales, biases: biases, transpose: true, groupSize: groupSize, bits: bits)
+        case .dense(let weight):
+            MLX.matmul(x, weight)
+        }
     }
 
     private func layerNorm(_ x: MLXArray, _ p: (MLXArray, MLXArray)) -> MLXArray {
@@ -200,7 +212,7 @@ final class HaasEncoder {
 
         // 相対位置つき自己注意（Transformer-XL 型の rel-shift）
         let h = layerNorm(x, b.attNorm)
-        func heads(_ t: MLXArray, _ w: QuantizedWeight) -> MLXArray {
+        func heads(_ t: MLXArray, _ w: LinearWeight) -> MLXArray {
             linear(t, w).reshaped(1, -1, Self.heads, Self.headDim).transposed(0, 2, 1, 3)
         }
         let q = heads(h, b.q), k = heads(h, b.k), v = heads(h, b.v)

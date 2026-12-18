@@ -41,6 +41,16 @@ final class SettingsStore {
         didSet { defaults.set(transcriptionEngine.rawValue, forKey: Keys.transcriptionEngine) }
     }
 
+    /// Haas-ja モデルの版。未設定なら、取得済みの v1.0 があれば v1.0、なければ v1.5。
+    var haasModelVersion: HaasModelVersion {
+        didSet { defaults.set(haasModelVersion.rawValue, forKey: Keys.haasModelVersion) }
+    }
+
+    /// Haas の出力を `intended`（フィラーや言い直しを除く）にするか。既定はオフ（話したとおり）。v1.5 以降のみ有効。
+    var haasIntended: Bool {
+        didSet { defaults.set(haasIntended, forKey: Keys.haasIntended) }
+    }
+
     private let defaults: UserDefaults
 
     private enum Keys {
@@ -52,6 +62,8 @@ final class SettingsStore {
         static let inputDeviceUID = "inputDeviceUID"
         static let inputDeviceName = "inputDeviceName"
         static let transcriptionEngine = "transcriptionEngine"
+        static let haasModelVersion = "haasModelVersion"
+        static let haasIntended = "haasIntended"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -64,6 +76,10 @@ final class SettingsStore {
         self.inputDeviceName = defaults.string(forKey: Keys.inputDeviceName)
         self.transcriptionEngine = defaults.string(forKey: Keys.transcriptionEngine)
             .flatMap(TranscriptionEngine.init(rawValue:)) ?? .apple
+        self.haasModelVersion = HaasModelVersion.defaultVersion(
+            storedRawValue: defaults.string(forKey: Keys.haasModelVersion),
+            legacyModelExists: HaasModelStore.isInstalled(.v1_0, in: HaasModelStore.defaultModelsFolder()))
+        self.haasIntended = defaults.bool(forKey: Keys.haasIntended)
     }
 
     /// nil は「未設定」としてキーごと削除する（空文字を残さない）。

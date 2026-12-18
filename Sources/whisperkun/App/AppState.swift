@@ -68,10 +68,13 @@ final class AppState {
         dictation.defaultLocaleID = settings.defaultLocaleID
         dictation.inputDeviceUID = settings.inputDeviceUID
         dictation.preferredEngine = settings.transcriptionEngine
-        dictation.haasModelURL = haasModels.readyURL
+        let version = settings.haasModelVersion
+        dictation.haasModel = haasModels.readyURL(version).map {
+            HaasModelSelection(url: $0, version: version, intended: settings.haasIntended)
+        }
         // Haas を使うなら先に読み込んでおき（初回のみ数秒）、使わないならメモリを返す。
-        if dictation.resolvedEngine == .haas, let url = haasModels.readyURL {
-            transcription.prewarmHaas(url: url)
+        if dictation.resolvedEngine == .haas, let model = dictation.haasModel {
+            transcription.prewarmHaas(model)
         } else {
             transcription.unloadHaas()
         }
